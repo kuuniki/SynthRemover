@@ -1,8 +1,10 @@
 "use strict";
 
-/* Free personal edition — everything below runs only in this tab.
-   No fetch(), no upload, no analytics. The file is read with the
-   browser File API, processed in memory and downloaded as a Blob. */
+/* Free personal edition — the image never leaves this tab.
+   No upload, no analytics, no account. The file is read with the
+   browser File API, processed in memory and downloaded as a Blob.
+   The only network traffic is the one-time VAE model download in
+   "Deep re-render" mode (models only, never the image). */
 
 const $ = (id) => document.getElementById(id);
 const dropzone = $("dropzone"), fileInput = $("fileInput"), workspace = $("workspace");
@@ -250,6 +252,29 @@ async function cleanImageDataAsync(input, presetName, onProgress) {
     return CleanCore.cleanImageData(input, presetName, seed, onProgress);
   }
 }
+
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = resolve; s.onerror = () => reject(new Error(`Could not load ${src}`));
+    document.head.appendChild(s);
+  });
+}
+let vaeRuntimePromise = null;
+async function ensureOrt() {
+  if (window.ort) return;
+  if (!vaeRuntimePromise) {
+    vaeRuntimePromise = loadScript("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js")
+      .then(() => {
+        if (!window.ort) throw new Error("ONNX Runtime failed to initialise.");
+        ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+        ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+      });
+  }
+  await vaeRuntimePromise;
+}
+
 function compareStats(a, b) {
   let sumAbs = 0, maxDelta = 0, changed = 0, sumSq = 0;
   const n = a.data.length / 4;
@@ -318,6 +343,32 @@ async function encodeCanvas(canvas, mime, quality = 1.0) {
   });
 }
 
+/* Shared finish step for every pixel-changing mode: encode, drop any
+   APP/ICC segment the browser encoder adds, re-scan, report. */
+async function encodeAndFinish(canvas, outputMime, quality, statsBase, startedAt, extraReport) {
+  setProgress(0.94, `Encoding ${outputMime} at quality ${quality}…`);
+  let blob = await encodeCanvas(canvas, outputMime, quality);
+  if (outputMime === "image/jpeg") {
+    // The browser JPEG encoder writes an ICC APP2 segment; drop every
+    // APPn except JFIF APP0 so the download is truly metadata-free.
+    try {
+      const stripped = stripMetadataBytes(await blob.arrayBuffer(), "image/jpeg");
+      blob = new Blob([stripped], { type: "image/jpeg" });
+    } catch { /* keep the encoded blob if stripping unexpectedly fails */ }
+  }
+  state.cleanedBlob = blob;
+  state.cleanedName = outputName(outputMime);
+  state.stats = { ...statsBase, size: blob.size, elapsed: ((performance.now() - startedAt) / 1000).toFixed(1) };
+  $("cleanImg").src = canvas.toDataURL(outputMime, quality);
+  const buf = await blob.arrayBuffer();
+  state.cleanedReport = reportFor(buf, outputMime);
+  state.stats.meta = state.cleanedReport.markers.length ? "markers remain" : "none found";
+  const psnrWarn = statsBase.psnr !== Infinity && statsBase.psnr < 38
+    ? `\n⚠ PSNR ${statsBase.psnr.toFixed(1)} dB is below 38 dB — visible change is likely. Try a gentler setting.`
+    : "";
+  $("cleanReport").textContent = state.cleanedReport.text + extraReport + psnrWarn;
+}
+
 async function processFile() {
   if (!state.file || state.busy) return;
   state.busy = true;
@@ -338,6 +389,22 @@ async function processFile() {
       $("cleanImg").src = URL.createObjectURL(state.cleanedBlob);
       $("cleanReport").textContent = state.cleanedReport.text;
       state.stats = { mean: 0, max: 0, pct: 0, psnr: Infinity, size: state.cleanedBlob.size, meta: state.cleanedReport.markers.length ? "markers remain" : "none found" };
+    } else if (mode === "vae") {
+      const levelName = radioValue("vaeLevel");
+      const level = VAE_LEVELS[levelName] || VAE_LEVELS.standard;
+      const startedAt = performance.now();
+      const elapsed = () => ((performance.now() - startedAt) / 1000).toFixed(1);
+      const trueOriginal = resampleToImageData(state.bitmap, 1.0);
+      if (typeof Vae === "undefined") throw new Error("VAE engine failed to load (vae.js).");
+      await ensureOrt();
+      const cleaned = await Vae.vaeRender(trueOriginal, levelName, (p, label) =>
+        setProgress(0.03 + p * 0.89, `${label}… ${elapsed()}s`), window.ort);
+      const s = compareStats(trueOriginal, cleaned);
+      const canvas = document.createElement("canvas");
+      canvas.width = cleaned.width; canvas.height = cleaned.height;
+      canvas.getContext("2d").putImageData(cleaned, 0, 0);
+      await encodeAndFinish(canvas, outputMime, 1.0, s, startedAt,
+        `\nVAE re-render: ${levelName} · ${level.passes} pass(es), latent noise σ=${level.noise}. Model weights run locally; your image never left this tab.`);
     } else {
       const preset = (typeof CleanCore !== "undefined" && CleanCore.PRESETS[strength]) || {};
       const startedAt = performance.now();
@@ -351,32 +418,10 @@ async function processFile() {
       const s = compareStats(trueOriginal, cleaned); // vs the true original, resampling included
       const canvas = document.createElement("canvas");
       canvas.width = cleaned.width; canvas.height = cleaned.height;
-      const ctx = canvas.getContext("2d");
-      ctx.putImageData(cleaned, 0, 0);
+      canvas.getContext("2d").putImageData(cleaned, 0, 0);
       const quality = outputMime === "image/png" ? 1.0 : (preset.quality ?? 1.0);
-      setProgress(0.94, `Encoding ${outputMime} at quality ${quality}…`);
-      let blob = await encodeCanvas(canvas, outputMime, quality);
-      if (outputMime === "image/jpeg") {
-        // The browser JPEG encoder writes an ICC APP2 segment; drop every
-        // APPn except JFIF APP0 so the download is truly metadata-free.
-        try {
-          const stripped = stripMetadataBytes(await blob.arrayBuffer(), "image/jpeg");
-          blob = new Blob([stripped], { type: "image/jpeg" });
-        } catch { /* keep the encoded blob if stripping unexpectedly fails */ }
-      }
-      state.cleanedBlob = blob;
-      state.cleanedName = outputName(outputMime);
-      state.stats = { ...s, size: blob.size, elapsed: elapsed() };
-      $("cleanImg").src = canvas.toDataURL(outputMime, quality);
-      const buf = await blob.arrayBuffer();
-      state.cleanedReport = reportFor(buf, outputMime);
-      state.stats.meta = state.cleanedReport.markers.length ? "markers remain" : "none found";
-      const psnrWarn = s.psnr !== Infinity && s.psnr < 38
-        ? `\n⚠ PSNR ${s.psnr.toFixed(1)} dB is below 38 dB — visible change is likely. Try a lower preset.`
-        : "";
-      $("cleanReport").textContent = state.cleanedReport.text +
-        `\nPreset: ${strength} · ${preset.passes ?? "?"} passes · ${state.stats.elapsed}s · re-encoded at quality ${quality}.` +
-        psnrWarn;
+      await encodeAndFinish(canvas, outputMime, quality, s, startedAt,
+        `\nPreset: ${strength} · ${preset.passes ?? "?"} passes · re-encoded at quality ${quality}.`);
     }
     $("statMean").textContent = state.stats.mean.toFixed(2) + " / 255";
     $("statMax").textContent = `${state.stats.max} / 255`;
@@ -426,7 +471,11 @@ document.addEventListener("paste", (e) => {
   if (item) loadFile(item.getAsFile());
 });
 document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", () => {
-  $("strengthField").style.opacity = radioValue("mode") === "metadata" ? ".45" : "1";
+  const mode = radioValue("mode");
+  $("strengthField").hidden = mode !== "perturb";
+  $("vaeField").hidden = mode !== "vae";
+  const dim = mode === "metadata" ? ".45" : "1";
+  $("strengthField").style.opacity = dim; $("vaeField").style.opacity = dim;
 }));
 $("processBtn").addEventListener("click", processFile);
 $("downloadBtn").addEventListener("click", downloadCleaned);
