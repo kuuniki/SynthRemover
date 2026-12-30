@@ -62,17 +62,18 @@
           <label class="radio"><input type="radio" name="mode" value="metadata"> <span><b>Metadata only</b><br><small>Byte-level strip. Pixel-perfect, but the SynthID signal stays.</small></span></label>
         </fieldset>
         <fieldset id="strengthField">
-          <legend>Perturbation strength</legend>
-          <label class="radio"><input type="radio" name="strength" value="gentle"> <span><b>Gentle</b><br><small>Smallest change. Faintest disruption.</small></span></label>
-          <label class="radio"><input type="radio" name="strength" value="standard" checked> <span><b>Standard</b><br><small>Balanced, still invisible at normal viewing.</small></span></label>
-          <label class="radio"><input type="radio" name="strength" value="strong"> <span><b>Strong</b><br><small>Most disruption. Still kept very subtle.</small></span></label>
+          <legend>Cleaning preset</legend>
+          <label class="radio"><input type="radio" name="strength" value="subtle"> <span><b>Subtle</b><br><small>1 pass · lightest DCT + noise. Fastest.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="standard"> <span><b>Standard</b><br><small>2 passes · resampling + DCT + noise.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="strong" checked> <span><b>Strong</b><br><small>3 passes · the default. Takes seconds, not instant.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="aggressive"> <span><b>Aggressive</b><br><small>3 passes + JPEG/WebP re-encode at quality 0.90. Most disruption, most visible cost.</small></span></label>
         </fieldset>
         <fieldset>
           <legend>Output format</legend>
           <label class="radio"><input type="radio" name="format" value="original" checked> <span><b>Same as original</b></span></label>
           <label class="radio"><input type="radio" name="format" value="image/png"> <span><b>PNG</b> <small>(lossless)</small></span></label>
-          <label class="radio"><input type="radio" name="format" value="image/jpeg"> <span><b>JPEG</b> <small>(quality 1.0)</small></span></label>
-          <label class="radio"><input type="radio" name="format" value="image/webp"> <span><b>WebP</b> <small>(quality 1.0)</small></span></label>
+          <label class="radio"><input type="radio" name="format" value="image/jpeg"> <span><b>JPEG</b> <small>(preset quality)</small></span></label>
+          <label class="radio"><input type="radio" name="format" value="image/webp"> <span><b>WebP</b> <small>(preset quality)</small></span></label>
         </fieldset>
       </div>
 
@@ -101,6 +102,7 @@
         <div><span>PSNR vs original</span><strong id="statPsnr">—</strong></div>
         <div><span>Output size</span><strong id="statSize">—</strong></div>
         <div><span>Metadata after clean</span><strong id="statMeta">—</strong></div>
+        <div><span>Processing time</span><strong id="statElapsed">—</strong></div>
       </div>
 
       <div class="actions">
@@ -117,7 +119,7 @@
     <h2>How it works — in three local steps</h2>
     <ol class="steps">
       <li><h3>1 · Scan the file, in memory</h3><p>The original bytes are read locally and scanned for EXIF, XMP, ICC and C2PA markers. The picture itself never leaves the tab.</p></li>
-      <li><h3>2 · Strip &amp; rewrite</h3><p>Metadata-only mode rewrites the file byte-by-byte, dropping metadata chunks/segments while keeping the compressed image data untouched. Pixel-clean mode re-encodes the image after a per-region, per-channel perturbation whose amplitude follows local texture — flat sky gets less noise than detailed texture, so it stays invisible.</p></li>
+      <li><h3>2 · Strip &amp; rewrite</h3><p>Metadata-only mode rewrites the file byte-by-byte, dropping metadata chunks/segments while keeping the compressed image data untouched. Pixel-clean mode first resamples slightly to break pixel-grid alignment, then runs repeated 8×8 DCT mid-frequency perturbation plus texture-matched noise — flat sky gets less change than detailed texture. Strong presets take seconds on a large image, by design.</p></li>
       <li><h3>3 · Download &amp; re-scan</h3><p>You download a local file. The tool re-scans the bytes it just produced and reports exactly what metadata remains (ideally: none). No account, no credits, unlimited use on your own machine.</p></li>
     </ol>
 
@@ -140,7 +142,7 @@
     <ul class="limits">
       <li><b>Pixel-perfect and SynthID-disrupted are opposites.</b> A signal baked into pixel/frequency patterns can only be weakened by changing pixels slightly. The bigger the disruption, the bigger the (still subtle) change.</li>
       <li><b>No client-side detector exists.</b> Google’s SynthID check is server-side. This page cannot tell you “0% detected” truthfully, so it does not claim it.</li>
-      <li><b>JPEG/WebP re-encoding</b> is set to maximum quality, but any re-encode is a re-compression. For a truly lossless result, choose PNG, or metadata-only mode.</li>
+      <li><b>JPEG/WebP re-encoding</b> is at maximum quality except Aggressive (0.90). Any re-encode is a re-compression. For a truly lossless result, choose PNG, or metadata-only mode.</li>
       <li><b>Video and audio are not included</b> in this free personal version — images only, so it stays fast, light and fully local.</li>
       <li><b>Use it on your own work.</b> Removing provenance signals to pass AI content off as human-made can breach platform terms. This tool is for cleaning files you own.</li>
     </ul>
@@ -152,13 +154,14 @@
     <details><summary>Is my image uploaded anywhere?</summary><p>No. There is no server in this version. The file is read with the browser’s File API, processed in memory, and downloaded as a local Blob. Closing the tab deletes it.</p></details>
     <details><summary>Does this remove the visible Gemini logo?</summary><p>No. It targets invisible metadata and the invisible pixel signal only. The visible picture is left alone.</p></details>
     <details><summary>Why is “metadata only” pixel-perfect but not recommended?</summary><p>Because it never touches compressed image data, so the pixels are bit-for-bit the same — but the SynthID signal, which lives in the pixels, is still there.</p></details>
-    <details><summary>Can I host this myself?</summary><p>Yes — it is just static files. Put <code>index.html</code>, <code>styles.css</code> and <code>app.js</code> on any static host (Cloudflare Pages, Netlify, GitHub Pages). No build step, no database, no API keys.</p></details>
+    <details><summary>Can I host this myself?</summary><p>Yes — it is just static files. Put <code>index.html</code>, <code>styles.css</code>, <code>app.js</code>, <code>clean.js</code> and <code>clean-worker.js</code> on any static host (Cloudflare Pages, Netlify, GitHub Pages). No build step, no database, no API keys.</p></details>
   </section>
 </main>
 
 <footer>
   <p>RemoveSynthID — free personal edition. Runs entirely in your browser. No uploads, no accounts, no tracking.</p>
 </footer>
+<script src="clean.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

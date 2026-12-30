@@ -1,14 +1,17 @@
 # SynthRemover — free personal version
 
 A browser-only SynthID / C2PA cleaner. Drop in a PNG, JPG or WebP, and it
-strips C2PA/EXIF/XMP metadata and applies a subtle, texture-matched pixel
-perturbation aimed at frequency-domain watermark signals — entirely in the
-tab. **No uploads, no account, no credits, no server, no build step.**
+strips C2PA/EXIF/XMP metadata and, in pixel-clean mode, resamples slightly
+then runs repeated 8×8 DCT mid-frequency perturbation plus texture-matched
+noise aimed at frequency-domain watermark signals — entirely in the tab,
+in a Web Worker when possible. **No uploads, no account, no credits, no
+server, no build step.**
 
 ## Run it
 
-Open `index.html` in a browser. That's it — all three files
-(`index.html`, `styles.css`, `app.js`) are plain static files.
+Open `index.html` in a browser. That's it — all five files
+(`index.html`, `styles.css`, `app.js`, `clean.js`, `clean-worker.js`) are
+plain static files.
 
 ## Host it without your PC
 
@@ -25,9 +28,12 @@ after you push, and no visitor's image ever reaches a server — there isn't one
 ## Modes
 
 - **Metadata + pixel clean** (default): strips metadata (re-encoding drops
-  every ancillary chunk/segment) and applies adaptive, sensor-like noise
-  whose amplitude follows local texture. Gentle / Standard / Strong.
-  Reports mean/max pixel change and PSNR so you can see the cost.
+  every ancillary chunk/segment), resamples slightly to break pixel-grid
+  alignment, then runs DCT + adaptive-noise passes. Presets: Subtle (1
+  pass), Standard (2), Strong (3, default), Aggressive (3 passes plus
+  JPEG/WebP re-encode at quality 0.90). Reports mean/max pixel change,
+  PSNR and elapsed time so you can see the cost. A real run takes
+  seconds on a large image — instant means it didn't do the work.
 - **Metadata only**: byte-level rewrite that drops metadata chunks/segments
   while keeping the compressed image data untouched — pixel-perfect, but
   the SynthID signal (which lives in the pixels) stays.

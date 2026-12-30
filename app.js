@@ -189,58 +189,66 @@ function stripMetadataBytes(buffer, mime) {
   throw new Error(`Byte-level stripping is not supported for ${mime}.`);
 }
 
-/* ---------------- pixel perturbation ---------------- */
-// Broadband, sensor-like noise whose amplitude follows local texture:
-// flat regions get a fraction of the noise that detailed regions get.
-// Per-pixel: one shared luminance term + a smaller per-channel term,
-// so colour stays natural. Alpha is never touched.
-const STRENGTHS = {
-  gentle:   { base: 0.35, flat: 0.35 },
-  standard: { base: 0.80, flat: 0.45 },
-  strong:   { base: 1.60, flat: 0.55 },
-};
-async function perturbImageData(src, strengthName, onProgress) {
-  const cfg = STRENGTHS[strengthName] || STRENGTHS.standard;
-  const { width, height } = src;
-  const out = new ImageData(new Uint8ClampedArray(src.data), width, height);
-  const TILE = 16;
-  // 1) local texture (grayscale std-dev) per tile
-  const tilesX = Math.ceil(width / TILE), tilesY = Math.ceil(height / TILE);
-  const sigma = new Float32Array(tilesX * tilesY);
-  for (let ty = 0; ty < tilesY; ty++) {
-    for (let tx = 0; tx < tilesX; tx++) {
-      let sum = 0, sum2 = 0, n = 0;
-      for (let y = ty * TILE; y < Math.min(height, (ty + 1) * TILE); y++) {
-        for (let x = tx * TILE; x < Math.min(width, (tx + 1) * TILE); x++) {
-          const i = (y * width + x) * 4;
-          const g = 0.299 * src.data[i] + 0.587 * src.data[i + 1] + 0.114 * src.data[i + 2];
-          sum += g; sum2 += g * g; n++;
-        }
-      }
-      const mean = sum / n, variance = Math.max(0, sum2 / n - mean * mean);
-      const texture = Math.min(1.5, Math.sqrt(variance) / 18); // 0 = flat, 1.5 = busy
-      sigma[ty * tilesX + tx] = cfg.base * (cfg.flat + (1 - cfg.flat) * Math.min(1, texture));
-    }
+/* ---------------- multi-stage pixel cleaning ---------------- */
+// Stage 1 (here): sub-pixel resampling — scaling out and back breaks the
+// fixed pixel-grid alignment a fixed-phase signal relies on.
+// Stages 2+: CleanCore (clean.js) runs 8x8 DCT mid-frequency perturbation
+// plus adaptive noise, repeated for the preset's pass count. It runs in
+// a Web Worker when possible, falling back to the main thread.
+function resampleToImageData(bitmap, scale) {
+  const w = bitmap.width, h = bitmap.height;
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  if (scale > 1.001) {
+    const scaled = document.createElement("canvas");
+    scaled.width = Math.max(1, Math.round(w * scale));
+    scaled.height = Math.max(1, Math.round(h * scale));
+    const sctx = scaled.getContext("2d");
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = "high";
+    sctx.drawImage(bitmap, 0, 0, scaled.width, scaled.height);
+    ctx.drawImage(scaled, 0, 0, w, h);
+  } else {
+    ctx.drawImage(bitmap, 0, 0);
   }
-  // 2) apply noise, in row bands so the UI can show progress
-  const gauss = makeGaussian(mulberry32(hashString(`${width}x${height}:${strengthName}:${src.data.length}`)));
-  const BAND = 128;
-  for (let y0 = 0; y0 < height; y0 += BAND) {
-    const y1 = Math.min(height, y0 + BAND);
-    for (let y = y0; y < y1; y++) {
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const s = sigma[Math.floor(y / TILE) * tilesX + Math.floor(x / TILE)];
-        const lum = gauss() * s * 0.85;
-        out.data[i]     = src.data[i]     + lum + gauss() * s * 0.35;
-        out.data[i + 1] = src.data[i + 1] + lum + gauss() * s * 0.35;
-        out.data[i + 2] = src.data[i + 2] + lum + gauss() * s * 0.35;
-        out.data[i + 3] = src.data[i + 3]; // alpha untouched
-      }
-    }
-    if (onProgress) { onProgress(y1 / height); await new Promise((r) => requestAnimationFrame(r)); }
+  return ctx.getImageData(0, 0, w, h);
+}
+
+function runCleanInWorker(input, presetName, seed, onProgress) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try { worker = new Worker("clean-worker.js"); }
+    catch { reject(new Error("worker-unavailable")); return; }
+    let settled = false;
+    const fail = (err) => { if (!settled) { settled = true; worker.terminate(); reject(err); } };
+    worker.onerror = () => fail(new Error("worker-unavailable"));
+    worker.onmessage = (event) => {
+      const msg = event.data;
+      if (msg.type === "progress") onProgress(msg.fraction, msg.label);
+      else if (msg.type === "result") {
+        if (!settled) { settled = true; worker.terminate(); resolve(new ImageData(new Uint8ClampedArray(msg.buffer), msg.width, msg.height)); }
+      } else if (msg.type === "error") fail(new Error(msg.message));
+    };
+    worker.postMessage(
+      { width: input.width, height: input.height, preset: presetName, seed, buffer: input.data.buffer.slice(0) },
+      [],
+    );
+  });
+}
+
+async function cleanImageDataAsync(input, presetName, onProgress) {
+  if (typeof CleanCore === "undefined") throw new Error("Cleaning engine failed to load (clean.js).");
+  const seed = `${input.width}x${input.height}:${presetName}:${input.data.length}`;
+  try {
+    return await runCleanInWorker(input, presetName, seed, onProgress);
+  } catch (err) {
+    if (err.message !== "worker-unavailable") throw err;
+    // Worker blocked (e.g. file:// in some browsers): same code, main thread.
+    return CleanCore.cleanImageData(input, presetName, seed, onProgress);
   }
-  return out;
 }
 function compareStats(a, b) {
   let sumAbs = 0, maxDelta = 0, changed = 0, sumSq = 0;
@@ -300,10 +308,10 @@ function outputName(mime) {
   return state.file.name.replace(/\.[^.]+$/, "") + `_clean.${ext}`;
 }
 
-async function encodeCanvas(canvas, mime) {
-  return new Promise((resolve, reject) => {
+async function encodeCanvas(canvas, mime, quality = 1.0) {
+  return new Promise((resolve) => {
     if (mime === "image/png") canvas.toBlob(resolve, mime);
-    else canvas.toBlob((b) => resolve(b), mime, 1.0); // maximum quality
+    else canvas.toBlob((b) => resolve(b), mime, quality);
   }).then((blob) => {
     if (!blob) throw new Error(`Browser cannot encode ${mime} here — choose PNG instead.`);
     return blob;
@@ -331,28 +339,44 @@ async function processFile() {
       $("cleanReport").textContent = state.cleanedReport.text;
       state.stats = { mean: 0, max: 0, pct: 0, psnr: Infinity, size: state.cleanedBlob.size, meta: state.cleanedReport.markers.length ? "markers remain" : "none found" };
     } else {
-      // Decode into ImageData at native resolution, perturb, re-encode.
+      const preset = (typeof CleanCore !== "undefined" && CleanCore.PRESETS[strength]) || {};
+      const startedAt = performance.now();
+      const elapsed = () => ((performance.now() - startedAt) / 1000).toFixed(1);
+      // Decode, break pixel-grid alignment, then DCT + noise passes.
+      setProgress(0.03, "Resampling (breaking pixel-grid alignment)…");
+      const trueOriginal = resampleToImageData(state.bitmap, 1.0);
+      const original = resampleToImageData(state.bitmap, preset.resample || 1.008);
+      const cleaned = await cleanImageDataAsync(original, strength, (p, label) =>
+        setProgress(0.08 + p * 0.84, `${label}… ${elapsed()}s`));
+      const s = compareStats(trueOriginal, cleaned); // vs the true original, resampling included
       const canvas = document.createElement("canvas");
-      canvas.width = state.bitmap.width; canvas.height = state.bitmap.height;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(state.bitmap, 0, 0);
-      const original = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      setProgress(0.05, "Applying texture-matched perturbation…");
-      const cleaned = await perturbImageData(original, strength, (p) => setProgress(0.05 + p * 0.8, `Applying texture-matched perturbation… ${Math.round(p * 100)}%`));
-      const s = compareStats(original, cleaned);
+      canvas.width = cleaned.width; canvas.height = cleaned.height;
+      const ctx = canvas.getContext("2d");
       ctx.putImageData(cleaned, 0, 0);
-      setProgress(0.92, `Encoding ${outputMime} at maximum quality…`);
-      const blob = await encodeCanvas(canvas, outputMime);
+      const quality = outputMime === "image/png" ? 1.0 : (preset.quality ?? 1.0);
+      setProgress(0.94, `Encoding ${outputMime} at quality ${quality}…`);
+      let blob = await encodeCanvas(canvas, outputMime, quality);
+      if (outputMime === "image/jpeg") {
+        // The browser JPEG encoder writes an ICC APP2 segment; drop every
+        // APPn except JFIF APP0 so the download is truly metadata-free.
+        try {
+          const stripped = stripMetadataBytes(await blob.arrayBuffer(), "image/jpeg");
+          blob = new Blob([stripped], { type: "image/jpeg" });
+        } catch { /* keep the encoded blob if stripping unexpectedly fails */ }
+      }
       state.cleanedBlob = blob;
       state.cleanedName = outputName(outputMime);
-      state.stats = { ...s, size: blob.size };
-      // Preview from the in-memory result (same pixels as the file, just displayed).
-      $("cleanImg").src = canvas.toDataURL(outputMime, 1.0);
-      // Verify what metadata actually made it into the encoded file.
+      state.stats = { ...s, size: blob.size, elapsed: elapsed() };
+      $("cleanImg").src = canvas.toDataURL(outputMime, quality);
       const buf = await blob.arrayBuffer();
       state.cleanedReport = reportFor(buf, outputMime);
       state.stats.meta = state.cleanedReport.markers.length ? "markers remain" : "none found";
-      $("cleanReport").textContent = state.cleanedReport.text + "\nPixel perturbation applied (see stats below).";
+      const psnrWarn = s.psnr !== Infinity && s.psnr < 38
+        ? `\n⚠ PSNR ${s.psnr.toFixed(1)} dB is below 38 dB — visible change is likely. Try a lower preset.`
+        : "";
+      $("cleanReport").textContent = state.cleanedReport.text +
+        `\nPreset: ${strength} · ${preset.passes ?? "?"} passes · ${state.stats.elapsed}s · re-encoded at quality ${quality}.` +
+        psnrWarn;
     }
     $("statMean").textContent = state.stats.mean.toFixed(2) + " / 255";
     $("statMax").textContent = `${state.stats.max} / 255`;
@@ -360,6 +384,7 @@ async function processFile() {
     $("statPsnr").textContent = state.stats.psnr === Infinity ? "∞ (pixel-perfect)" : `${state.stats.psnr.toFixed(1)} dB`;
     $("statSize").textContent = fmtBytes(state.stats.size);
     $("statMeta").textContent = state.stats.meta;
+    $("statElapsed").textContent = state.stats.elapsed ? `${state.stats.elapsed}s` : "—";
     $("stats").hidden = false;
     $("downloadBtn").disabled = false; $("verifyBtn").disabled = false;
     setProgress(null);
