@@ -34,6 +34,12 @@ after you push, and no visitor's image ever reaches a server — there isn't one
   JPEG/WebP re-encode at quality 0.90). Reports mean/max pixel change,
   PSNR and elapsed time so you can see the cost. A real run takes
   seconds on a large image — instant means it didn't do the work.
+- **Deep re-render (VAE)**: regenerates pixels through a Stable Diffusion
+  VAE (encode → latent noise → decode) in the browser via ONNX Runtime
+  Web. The image never leaves the tab; the ~161 MB of model weights are
+  downloaded once from Hugging Face and cached. Light / Standard / Heavy
+  (1, 1, 2 passes). This is the strongest disruption available here, at
+  the cost of a VAE round-trip's fidelity loss — check the PSNR.
 - **Metadata only**: byte-level rewrite that drops metadata chunks/segments
   while keeping the compressed image data untouched — pixel-perfect, but
   the SynthID signal (which lives in the pixels) stays.
