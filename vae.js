@@ -42,7 +42,7 @@ const VAE_LEVELS = {
   standard: { passes: 1, noise: 0.45 },
   heavy:    { passes: 2, noise: 0.60 },
 };
-const VAE_TILE = 1024, VAE_OVERLAP = 128;
+const VAE_TILE = 256, VAE_OVERLAP = 32; // small tiles keep fp32 activations phone-sized
 let vaeSessionPromise = null;
 
 async function fetchModelBuffer(name, onProgress) {
@@ -74,14 +74,18 @@ async function fetchModelBuffer(name, onProgress) {
 async function vaeSessions(ORT, onProgress) {
   if (!vaeSessionPromise) {
     vaeSessionPromise = (async () => {
-      
-      const encBuf = await fetchModelBuffer("vae_encoder.onnx", (p) => onProgress && onProgress(p * 0.5, "Downloading VAE encoder (once, then cached)…"));
-      const decBuf = await fetchModelBuffer("vae_decoder.onnx", (p) => onProgress && onProgress(0.5 + p * 0.5, "Downloading VAE decoder (once, then cached)…"));
       const make = async (buf) => {
         try { return await ORT.InferenceSession.create(buf, { executionProviders: ["webgpu", "wasm"] }); }
         catch { return await ORT.InferenceSession.create(buf, { executionProviders: ["wasm"] }); }
       };
-      const [encoder, decoder] = await Promise.all([make(encBuf), make(decBuf)]);
+      // One model at a time: peak memory stays at one weights buffer plus
+      // one session, not both (phones reload the tab when they run out).
+      let encBuf = await fetchModelBuffer("vae_encoder.onnx", (p) => onProgress && onProgress(p * 0.5, "Downloading VAE encoder (once, then cached)…"));
+      const encoder = await make(encBuf);
+      encBuf = null;
+      let decBuf = await fetchModelBuffer("vae_decoder.onnx", (p) => onProgress && onProgress(0.5 + p * 0.5, "Downloading VAE decoder (once, then cached)…"));
+      const decoder = await make(decBuf);
+      decBuf = null;
       return { encoder, decoder };
     })().catch((err) => { vaeSessionPromise = null; throw err; });
   }

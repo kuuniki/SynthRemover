@@ -396,7 +396,9 @@ async function processFile() {
       const elapsed = () => ((performance.now() - startedAt) / 1000).toFixed(1);
       const trueOriginal = resampleToImageData(state.bitmap, 1.0);
       if (typeof Vae === "undefined") throw new Error("VAE engine failed to load (vae.js).");
+      setProgress(0.02, "Loading ONNX Runtime…");
       await ensureOrt();
+      setProgress(0.05, "Preparing VAE models…");
       const cleaned = await Vae.vaeRender(trueOriginal, levelName, (p, label) =>
         setProgress(0.03 + p * 0.89, `${label}… ${elapsed()}s`), window.ort);
       const s = compareStats(trueOriginal, cleaned);
