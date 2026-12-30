@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remove SynthID — Free, local, in your browser</title>
+<meta name="description" content="Remove SynthID-style frequency-domain signals and C2PA/EXIF metadata from your own images. 100% in-browser, no uploads, no account, no server.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#top" aria-label="Remove SynthID home">
+    <span class="logo" aria-hidden="true">S</span>
+    <span>Remove<strong>SynthID</strong></span>
+  </a>
+  <nav aria-label="Page sections">
+    <a href="#tool">Clean an image</a>
+    <a href="#how">How it works</a>
+    <a href="#honest">Limits</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <span class="badge-local">Local only · No upload</span>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <p class="eyebrow">Free personal version · No account · No credits</p>
+    <h1>Remove SynthID<br>without uploading<br>your image anywhere.</h1>
+    <p class="lede">Drop a Gemini / Nano Banana / Imagen image in. The file is decoded, stripped of C2PA and EXIF metadata, and given a subtle, sensor-like pixel perturbation aimed at the frequency-domain signal — all inside this tab. Nothing is sent to a server, because there is no server.</p>
+    <p class="note">For your own images. This does not guarantee a detector pass — Google’s real SynthID check runs server-side and cannot be verified from a browser. See <a href="#honest">what it can and cannot do</a>.</p>
+  </section>
+
+  <!-- ===================== TOOL ===================== -->
+  <section id="tool" class="tool-card" aria-labelledby="tool-heading">
+    <h2 id="tool-heading">Clean an image</h2>
+    <p class="sub">PNG, JPG or WebP · up to 50&nbsp;MB and 40 megapixels · processed on this device only.</p>
+
+    <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose an image file">
+      <div class="drop-inner">
+        <span class="drop-icon" aria-hidden="true">⬆</span>
+        <strong>Drop an image here</strong>
+        <span>or click to choose · you can also paste an image (Ctrl/Cmd&nbsp;+&nbsp;V)</span>
+        <span class="drop-meta">PNG · JPG · WebP · original size kept</span>
+      </div>
+      <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+    </div>
+    <p id="fileError" class="error" role="alert" hidden></p>
+
+    <div id="workspace" hidden>
+      <div class="file-row">
+        <div>
+          <strong id="fileName">—</strong>
+          <span id="fileMeta" class="muted">—</span>
+        </div>
+        <button id="resetBtn" class="ghost" type="button">Choose a different file</button>
+      </div>
+
+      <div class="controls">
+        <fieldset>
+          <legend>Cleaning mode</legend>
+          <label class="radio"><input type="radio" name="mode" value="perturb" checked> <span><b>Metadata + pixel clean</b><br><small>Strips C2PA/EXIF and applies the subtle perturbation. Recommended.</small></span></label>
+          <label class="radio"><input type="radio" name="mode" value="metadata"> <span><b>Metadata only</b><br><small>Byte-level strip. Pixel-perfect, but the SynthID signal stays.</small></span></label>
+        </fieldset>
+        <fieldset id="strengthField">
+          <legend>Cleaning preset</legend>
+          <label class="radio"><input type="radio" name="strength" value="subtle"> <span><b>Subtle</b><br><small>1 pass · lightest DCT + noise. Fastest.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="standard"> <span><b>Standard</b><br><small>2 passes · resampling + DCT + noise.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="strong" checked> <span><b>Strong</b><br><small>3 passes · the default. Takes seconds, not instant.</small></span></label>
+          <label class="radio"><input type="radio" name="strength" value="aggressive"> <span><b>Aggressive</b><br><small>3 passes + JPEG/WebP re-encode at quality 0.90. Most disruption, most visible cost.</small></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Output format</legend>
+          <label class="radio"><input type="radio" name="format" value="original" checked> <span><b>Same as original</b></span></label>
+          <label class="radio"><input type="radio" name="format" value="image/png"> <span><b>PNG</b> <small>(lossless)</small></span></label>
+          <label class="radio"><input type="radio" name="format" value="image/jpeg"> <span><b>JPEG</b> <small>(preset quality)</small></span></label>
+          <label class="radio"><input type="radio" name="format" value="image/webp"> <span><b>WebP</b> <small>(preset quality)</small></span></label>
+        </fieldset>
+      </div>
+
+      <div class="progress" hidden id="progressWrap">
+        <div class="progress-bar"><span id="progressFill"></span></div>
+        <span id="progressLabel">Processing…</span>
+      </div>
+
+      <div class="preview-grid">
+        <figure class="preview">
+          <div class="preview-head"><span>Original</span><span id="origDims" class="muted"></span></div>
+          <img id="origImg" alt="Original image">
+          <figcaption id="origReport" class="report">Scanning metadata…</figcaption>
+        </figure>
+        <figure class="preview">
+          <div class="preview-head"><span>Cleaned</span><span id="cleanDims" class="muted"></span></div>
+          <img id="cleanImg" alt="Cleaned image">
+          <figcaption id="cleanReport" class="report">Not processed yet.</figcaption>
+        </figure>
+      </div>
+
+      <div id="stats" class="stats" hidden>
+        <div><span>Mean pixel change</span><strong id="statMean">—</strong></div>
+        <div><span>Max pixel change</span><strong id="statMax">—</strong></div>
+        <div><span>Pixels changed</span><strong id="statPct">—</strong></div>
+        <div><span>PSNR vs original</span><strong id="statPsnr">—</strong></div>
+        <div><span>Output size</span><strong id="statSize">—</strong></div>
+        <div><span>Metadata after clean</span><strong id="statMeta">—</strong></div>
+        <div><span>Processing time</span><strong id="statElapsed">—</strong></div>
+      </div>
+
+      <div class="actions">
+        <button id="processBtn" class="primary" type="button">Clean this image</button>
+        <button id="downloadBtn" class="primary" type="button" disabled>Download cleaned image</button>
+        <button id="verifyBtn" class="ghost" type="button" disabled>Re-scan downloaded file</button>
+      </div>
+      <p class="note small">“Cleaned” here means: metadata removed (verified by byte scan) and the perturbation applied. It is <b>not</b> proof that Google’s detector will say “not detected”.</p>
+    </div>
+  </section>
+
+  <!-- ===================== HOW IT WORKS ===================== -->
+  <section id="how" class="section">
+    <h2>How it works — in three local steps</h2>
+    <ol class="steps">
+      <li><h3>1 · Scan the file, in memory</h3><p>The original bytes are read locally and scanned for EXIF, XMP, ICC and C2PA markers. The picture itself never leaves the tab.</p></li>
+      <li><h3>2 · Strip &amp; rewrite</h3><p>Metadata-only mode rewrites the file byte-by-byte, dropping metadata chunks/segments while keeping the compressed image data untouched. Pixel-clean mode first resamples slightly to break pixel-grid alignment, then runs repeated 8×8 DCT mid-frequency perturbation plus texture-matched noise — flat sky gets less change than detailed texture. Strong presets take seconds on a large image, by design.</p></li>
+      <li><h3>3 · Download &amp; re-scan</h3><p>You download a local file. The tool re-scans the bytes it just produced and reports exactly what metadata remains (ideally: none). No account, no credits, unlimited use on your own machine.</p></li>
+    </ol>
+
+    <h3>What changes, and what does not</h3>
+    <table class="compare">
+      <thead><tr><th>Signal</th><th>Original file</th><th>After this tool</th></tr></thead>
+      <tbody>
+        <tr><td>C2PA / Content Credentials</td><td>Present</td><td>Removed (byte-verified)</td></tr>
+        <tr><td>EXIF / XMP / ICC metadata</td><td>Present</td><td>Removed (byte-verified)</td></tr>
+        <tr><td>SynthID pixel signal</td><td>Present</td><td>Disrupted by perturbation — <b>not verified</b> against Google’s detector</td></tr>
+        <tr><td>Dimensions / colours</td><td>—</td><td>Unchanged (metadata-only: pixel-perfect)</td></tr>
+        <tr><td>Visible logo / content</td><td>—</td><td>Never touched</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================== HONEST LIMITS ===================== -->
+  <section id="honest" class="section">
+    <h2>Honest limits</h2>
+    <ul class="limits">
+      <li><b>Pixel-perfect and SynthID-disrupted are opposites.</b> A signal baked into pixel/frequency patterns can only be weakened by changing pixels slightly. The bigger the disruption, the bigger the (still subtle) change.</li>
+      <li><b>No client-side detector exists.</b> Google’s SynthID check is server-side. This page cannot tell you “0% detected” truthfully, so it does not claim it.</li>
+      <li><b>JPEG/WebP re-encoding</b> is at maximum quality except Aggressive (0.90). Any re-encode is a re-compression. For a truly lossless result, choose PNG, or metadata-only mode.</li>
+      <li><b>Video and audio are not included</b> in this free personal version — images only, so it stays fast, light and fully local.</li>
+      <li><b>Use it on your own work.</b> Removing provenance signals to pass AI content off as human-made can breach platform terms. This tool is for cleaning files you own.</li>
+    </ul>
+  </section>
+
+  <!-- ===================== FAQ ===================== -->
+  <section id="faq" class="section">
+    <h2>Frequently asked questions</h2>
+    <details><summary>Is my image uploaded anywhere?</summary><p>No. There is no server in this version. The file is read with the browser’s File API, processed in memory, and downloaded as a local Blob. Closing the tab deletes it.</p></details>
+    <details><summary>Does this remove the visible Gemini logo?</summary><p>No. It targets invisible metadata and the invisible pixel signal only. The visible picture is left alone.</p></details>
+    <details><summary>Why is “metadata only” pixel-perfect but not recommended?</summary><p>Because it never touches compressed image data, so the pixels are bit-for-bit the same — but the SynthID signal, which lives in the pixels, is still there.</p></details>
+    <details><summary>Can I host this myself?</summary><p>Yes — it is just static files. Put <code>index.html</code>, <code>styles.css</code>, <code>app.js</code>, <code>clean.js</code> and <code>clean-worker.js</code> on any static host (Cloudflare Pages, Netlify, GitHub Pages). No build step, no database, no API keys.</p></details>
+  </section>
+</main>
+
+<footer>
+  <p>RemoveSynthID — free personal edition. Runs entirely in your browser. No uploads, no accounts, no tracking.</p>
+</footer>
+<script src="clean.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>
